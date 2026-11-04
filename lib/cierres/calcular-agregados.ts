@@ -115,12 +115,20 @@ export async function calcularAgregadosCierre(
       .gte('fecha', inicio)
       .lte('fecha', fin)
       .is('cierre_id', null),
+    // "Ajuste de cierre" (generado por crear_cierre_semanal cuando hay
+    // diferencia entre lo contado y lo que decía el sistema) queda afuera
+    // de los totales del Cierre de Mes por el mismo motivo que en Caja: es
+    // una corrección puntual de arrastre histórico, no gasto/ingreso
+    // operativo del mes. El movimiento igual se marca con este cierre_id
+    // cuando se confirma (eso lo hace confirmar_cierre_mensual directo
+    // sobre la tabla, no pasa por acá) — solo no entra en esta cuenta.
     supabase
       .from('caja')
       .select('id, fecha, tipo, categoria, descripcion, monto, medio_pago, cierre_id')
       .gte('fecha', inicio)
       .lte('fecha', fin)
-      .is('cierre_id', null),
+      .is('cierre_id', null)
+      .neq('categoria', 'Ajuste de cierre'),
     supabase
       .from('compras_proveedor')
       .select('id, fecha, descripcion, cantidad, unidad, total, estado, cierre_id, proveedor:proveedores(nombre, tipo)')

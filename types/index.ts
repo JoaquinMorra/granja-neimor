@@ -134,7 +134,44 @@ export type Caja = {
   medio_pago: MedioPagoCaja
   origen: OrigenCaja
   puesto_cierre_id: string | null
+  cierre_semanal_id: string | null
   created_at: string
+}
+
+// Fila de vista_caja_running: Caja + saldos acumulados (tipo extracto bancario).
+export type CajaConSaldoAcumulado = Caja & {
+  saldo_acum_efectivo: number
+  saldo_acum_banco: number
+  saldo_acum_total: number
+}
+
+// ============================================================
+// Cierre Semanal de Caja
+// ============================================================
+export type CierreSemanal = {
+  id: string
+  fecha_desde: string
+  fecha_hasta: string
+  fecha_cierre: string
+  cerrado_por: string | null
+  saldo_sistema_efectivo: number
+  saldo_contado_efectivo: number
+  diferencia_efectivo: number
+  saldo_sistema_banco: number
+  saldo_confirmado_banco: number
+  diferencia_banco: number
+  ajuste_efectivo_caja_id: string | null
+  ajuste_banco_caja_id: string | null
+  notas: string | null
+  anulado_en: string | null
+  anulado_por: string | null
+  motivo_anulacion: string | null
+}
+
+export type SaldosCaja = {
+  saldo_efectivo: number
+  saldo_banco: number
+  saldo_total: number
 }
 
 // ============================================================

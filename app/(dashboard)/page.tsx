@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import Link from 'next/link'
 import KPICard from '@/components/KPICard'
 import {
   ProduccionSemanalChart,
@@ -17,16 +18,23 @@ import {
   Scale,
   Store,
   Package,
+  Wallet,
+  Banknote,
+  ArrowLeftRight,
+  ClipboardCheck,
 } from 'lucide-react'
 import {
   calcularEdadSemanas,
   getPosturaEsperada,
   formatearPeso,
+  formatearFecha,
   huevosACajones,
   PUNTO_EQUILIBRIO_CAJONES,
   getUltimosPeriodos,
   getPeriodoActual,
+  diasEntre,
 } from '@/lib/utils'
+import type { SaldosCaja, CierreSemanal } from '@/types'
 import { format, subDays, startOfMonth, endOfMonth } from 'date-fns'
 
 async function getDashboardData() {
@@ -55,6 +63,8 @@ async function getDashboardData() {
     { data: comprasProveedores },
     { data: puestoCierres },
     { data: puestoTransferencias },
+    { data: saldosCajaRaw },
+    { data: ultimoCierreSemanalRaw },
   ] = await Promise.all([
     supabase.from('galpones').select('*').order('orden'),
     supabase.from('gallinas_actuales').select('*'),
@@ -82,7 +92,24 @@ async function getDashboardData() {
       .from('puesto_transferencias')
       .select('fecha, items:puesto_transferencia_items(cantidad, producto:productos(unidades_por_caja))')
       .is('deleted_at', null),
+    supabase.from('vista_saldos_caja').select('*').maybeSingle(),
+    supabase
+      .from('cierres_semanales')
+      .select('*')
+      .is('anulado_en', null)
+      .order('fecha_hasta', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ])
+
+  // Movimientos "sin reconciliar": por fecha posterior al último cierre
+  // vigente, no por cierre_semanal_id IS NULL — ese backlog histórico de
+  // antes de que existiera esta función va a quedar sin etiquetar para
+  // siempre, y contarlo infla este número sin que signifique nada real.
+  const ultimoCierreSemanalPrevio = ultimoCierreSemanalRaw as CierreSemanal | null
+  const { count: movimientosPendientesCierre } = ultimoCierreSemanalPrevio
+    ? await supabase.from('caja').select('id', { count: 'exact', head: true }).gt('fecha', ultimoCierreSemanalPrevio.fecha_hasta)
+    : await supabase.from('caja').select('id', { count: 'exact', head: true })
 
   // Total gallinas por galpón
   const gallonasPorGalpon = (galpones ?? []).map((g) => {
@@ -209,6 +236,14 @@ async function getDashboardData() {
       s + (t.items as any[]).reduce((si: number, item: any) =>
         si + cajEquiv(item.cantidad, item.producto?.unidades_por_caja ?? 360), 0), 0)
 
+  const saldosCaja = (saldosCajaRaw as SaldosCaja | null) ?? { saldo_efectivo: 0, saldo_banco: 0, saldo_total: 0 }
+  const ultimoCierreSemanal = (ultimoCierreSemanalRaw as CierreSemanal | null) ?? null
+  const diasDesdeUltimoCierre = ultimoCierreSemanal ? diasEntre(ultimoCierreSemanal.fecha_hasta, hoyISO) : null
+  // Sin cierre previo no hay "desde cuándo" medir el atraso puntual del
+  // cierre, pero sigue teniendo sentido avisar si ya se acumularon muchos
+  // movimientos sueltos sin reconciliar.
+  const cierreVencido = diasDesdeUltimoCierre !== null ? diasDesdeUltimoCierre > 10 : (movimientosPendientesCierre ?? 0) > 20
+
   return {
     totalGallinas,
     gallonasPorGalpon,
@@ -226,6 +261,11 @@ async function getDashboardData() {
     ventasPuesto,
     stockPuestoCajones,
     cajonesTransfPuesto,
+    saldosCaja,
+    ultimoCierreSemanal,
+    diasDesdeUltimoCierre,
+    movimientosPendientesCierre: movimientosPendientesCierre ?? 0,
+    cierreVencido,
   }
 }
 
@@ -306,6 +346,59 @@ export default async function DashboardPage() {
           icon={Scale}
           color={data.cajaNeta >= 0 ? 'green' : 'red'}
         />
+      </div>
+
+      {/* Caja: saldo real (efectivo/banco/total) + estado del cierre semanal */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-3 gap-4">
+          <KPICard
+            title="Caja — Efectivo"
+            value={formatearPeso(data.saldosCaja.saldo_efectivo)}
+            icon={Banknote}
+            color={data.saldosCaja.saldo_efectivo >= 0 ? 'green' : 'red'}
+          />
+          <KPICard
+            title="Caja — Banco"
+            value={formatearPeso(data.saldosCaja.saldo_banco)}
+            icon={ArrowLeftRight}
+            color={data.saldosCaja.saldo_banco >= 0 ? 'green' : 'red'}
+          />
+          <KPICard
+            title="Caja — Total"
+            value={formatearPeso(data.saldosCaja.saldo_total)}
+            icon={Wallet}
+            color={data.saldosCaja.saldo_total >= 0 ? 'green' : 'red'}
+          />
+        </div>
+
+        <Link
+          href="/caja/cierre-semanal"
+          className={`card p-5 flex items-center justify-between hover:border-blue-300 transition-colors ${data.cierreVencido ? 'border-red-300 ring-1 ring-red-300' : ''}`}
+        >
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+              <ClipboardCheck size={14} /> Último cierre semanal
+            </p>
+            {data.ultimoCierreSemanal ? (
+              <>
+                <p className="text-lg font-bold text-slate-800 mt-1">
+                  {formatearFecha(data.ultimoCierreSemanal.fecha_hasta)}
+                  <span className="text-sm font-normal text-slate-500 ml-2">
+                    (hace {data.diasDesdeUltimoCierre} día{data.diasDesdeUltimoCierre !== 1 ? 's' : ''})
+                  </span>
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">{data.movimientosPendientesCierre} movimiento{data.movimientosPendientesCierre !== 1 ? 's' : ''} sin reconciliar</p>
+              </>
+            ) : (
+              <p className="text-sm text-slate-500 mt-1">Todavía no se hizo ningún cierre semanal</p>
+            )}
+            {data.cierreVencido && (
+              <p className="text-xs text-red-600 font-medium mt-1.5 flex items-center gap-1">
+                <AlertTriangle size={12} /> Conviene hacer un cierre pronto
+              </p>
+            )}
+          </div>
+        </Link>
       </div>
 
       {/* Puesto Mercado */}

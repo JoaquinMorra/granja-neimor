@@ -116,6 +116,28 @@ export const CATEGORIAS_EGRESO = [
   'Otros',
 ]
 
+// Todas las categorías posibles en Caja, para el multiselect de filtros
+// avanzados. Incluye 'Ajuste de cierre' (no está en los combos de alta
+// manual porque esa categoría solo la genera el wizard de cierre semanal,
+// pero sí tiene que poder filtrarse/verse en el listado).
+export const TODAS_CATEGORIAS_CAJA = Array.from(
+  new Set([...CATEGORIAS_INGRESO, ...CATEGORIAS_EGRESO, 'Ajuste de cierre'])
+)
+
+export const MEDIOS_PAGO_CAJA = ['EFECTIVO', 'TRANSFERENCIA'] as const
+
+export function diasEntre(fechaA: string, fechaB: string): number {
+  const a = new Date(fechaA + 'T12:00:00')
+  const b = new Date(fechaB + 'T12:00:00')
+  return Math.round((b.getTime() - a.getTime()) / 86400000)
+}
+
+export function sumarDias(fechaISO: string, dias: number): string {
+  const d = new Date(fechaISO + 'T12:00:00')
+  d.setDate(d.getDate() + dias)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 // Mapeo de tipo de proveedor → categoría en Caja
 export const CATEGORIA_CAJA_POR_TIPO_PROVEEDOR: Record<string, string> = {
   alimento: 'Alimento',

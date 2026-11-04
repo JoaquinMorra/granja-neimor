@@ -1,10 +1,16 @@
 'use client'
 
-import { useState, useMemo, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import { useState, useMemo, useEffect, useRef } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import type { Caja } from '@/types'
-import { formatearFecha, formatearPeso, CATEGORIAS_INGRESO, CATEGORIAS_EGRESO, hoyISO } from '@/lib/utils'
+import type { Caja, CajaConSaldoAcumulado } from '@/types'
+import {
+  formatearFecha, formatearPeso, CATEGORIAS_INGRESO, CATEGORIAS_EGRESO,
+  TODAS_CATEGORIAS_CAJA, hoyISO, sumarDias,
+} from '@/lib/utils'
+import { exportarCajaCSV } from '@/lib/caja/exportar-csv'
+import { useToast } from '@/components/ui/ToastProvider'
 import {
   BarChart,
   Bar,
@@ -16,13 +22,18 @@ import {
   Legend,
   ResponsiveContainer,
 } from 'recharts'
-import { Plus, X, TrendingUp, TrendingDown, Wallet, ArrowLeftRight, Pencil, Trash2, AlertTriangle } from 'lucide-react'
+import {
+  Plus, X, TrendingUp, TrendingDown, Wallet, ArrowLeftRight, Pencil, Trash2,
+  AlertTriangle, ClipboardCheck, Download, ChevronDown, Search, SlidersHorizontal,
+} from 'lucide-react'
 import CajaMobileView from './CajaMobileView'
 
 type Periodo = { inicio: string; fin: string; label: string }
+type Filtros = { tipo: string; categorias: string[]; medios: string[]; q: string }
 
 type Props = {
   movimientos: Caja[]
+  movimientosTabla: CajaConSaldoAcumulado[]
   resumenMensual: { fecha: string; tipo: string; monto: number }[]
   periodoLabel: string
   periodoInicio: string
@@ -30,6 +41,9 @@ type Props = {
   periodos: Periodo[]
   cantFuturas: number
   esPersonalizado: boolean
+  rangoDesdeUltimoCierre: { inicio: string; fin: string } | null
+  ultimoCierreFechaCierre: string | null
+  filtros: Filtros
 }
 
 function NuevoMovimientoModal({ onClose }: { onClose: () => void }) {
@@ -276,17 +290,65 @@ function EditarMovimientoModal({ movimiento, onClose }: { movimiento: Caja; onCl
   )
 }
 
+function CategoriaMultiSelect({ seleccionadas, onToggle, onLimpiar }: {
+  seleccionadas: string[]
+  onToggle: (c: string) => void
+  onLimpiar: () => void
+}) {
+  const [abierto, setAbierto] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    function fuera(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setAbierto(false)
+    }
+    document.addEventListener('mousedown', fuera)
+    return () => document.removeEventListener('mousedown', fuera)
+  }, [])
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        onClick={() => setAbierto((v) => !v)}
+        className={`input w-auto text-sm flex items-center gap-1.5 ${seleccionadas.length > 0 ? 'border-blue-400 text-blue-700' : ''}`}
+      >
+        Categoría {seleccionadas.length > 0 ? `(${seleccionadas.length})` : ''}
+        <ChevronDown size={14} />
+      </button>
+      {abierto && (
+        <div className="absolute z-20 mt-1 right-0 w-56 bg-white rounded-lg shadow-xl border border-slate-200 max-h-72 overflow-y-auto p-2">
+          {seleccionadas.length > 0 && (
+            <button onClick={onLimpiar} className="w-full text-left text-xs text-blue-600 hover:underline px-2 py-1 mb-1">
+              Limpiar selección
+            </button>
+          )}
+          {TODAS_CATEGORIAS_CAJA.map((c) => (
+            <label key={c} className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-50 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={seleccionadas.includes(c)} onChange={() => onToggle(c)} className="rounded border-slate-300" />
+              {c}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function CajaClient({
-  movimientos, resumenMensual, periodoLabel, periodoInicio, periodoFin, periodos, cantFuturas, esPersonalizado,
+  movimientos, movimientosTabla, resumenMensual, periodoLabel, periodoInicio, periodoFin,
+  periodos, cantFuturas, esPersonalizado, rangoDesdeUltimoCierre, ultimoCierreFechaCierre, filtros,
 }: Props) {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const toast = useToast()
   const [modalOpen, setModalOpen] = useState(false)
   const [movimientoEditando, setMovimientoEditando] = useState<Caja | null>(null)
-  const [filtroTipo, setFiltroTipo] = useState('todos')
   const [filtroOrigen, setFiltroOrigen] = useState('todos')
   const [mostrarPersonalizado, setMostrarPersonalizado] = useState(esPersonalizado)
   const [inicioForm, setInicioForm] = useState(periodoInicio)
   const [finForm, setFinForm] = useState(periodoFin)
+  const [qLocal, setQLocal] = useState(filtros.q)
   // El rango personalizado se guarda en este navegador para que aparezca
   // como una opción más en el desplegable (no se pierde al navegar a otra
   // página, ni hay que volver a tipear las fechas cada vez).
@@ -300,6 +362,57 @@ export default function CajaClient({
       // localStorage no disponible (modo privado, etc.) — sin problema, no se guarda
     }
   }, [])
+
+  function aplicarFiltrosURL(cambios: Record<string, string | null>) {
+    const params = new URLSearchParams(searchParams.toString())
+    for (const [k, v] of Object.entries(cambios)) {
+      if (v) params.set(k, v)
+      else params.delete(k)
+    }
+    router.push(`/caja?${params.toString()}`)
+  }
+
+  function irARangoRapido(inicio: string | null, fin: string | null) {
+    const params = new URLSearchParams(searchParams.toString())
+    params.delete('periodo')
+    if (inicio && fin) { params.set('inicio', inicio); params.set('fin', fin) }
+    else { params.delete('inicio'); params.delete('fin') }
+    router.push(`/caja?${params.toString()}`)
+  }
+
+  function toggleCategoria(c: string) {
+    const activo = filtros.categorias.includes(c)
+    const nuevas = activo ? filtros.categorias.filter((x) => x !== c) : [...filtros.categorias, c]
+    aplicarFiltrosURL({ categorias: nuevas.length ? nuevas.join(',') : null })
+  }
+
+  function toggleMedio(m: string) {
+    const activo = filtros.medios.includes(m)
+    const nuevas = activo ? filtros.medios.filter((x) => x !== m) : [...filtros.medios, m]
+    aplicarFiltrosURL({ medios: nuevas.length ? nuevas.join(',') : null })
+  }
+
+  // Búsqueda de texto con debounce: espera 400ms sin tipear antes de pegarle
+  // a la URL (y por lo tanto al servidor), para no disparar una consulta
+  // por cada letra.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (qLocal !== filtros.q) aplicarFiltrosURL({ q: qLocal || null })
+    }, 400)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qLocal])
+
+  const cantidadFiltrosActivos =
+    (filtros.tipo !== 'todos' ? 1 : 0) +
+    (filtros.categorias.length > 0 ? 1 : 0) +
+    (filtros.medios.length > 0 ? 1 : 0) +
+    (filtros.q ? 1 : 0)
+
+  function limpiarFiltros() {
+    setQLocal('')
+    aplicarFiltrosURL({ tipo: null, categorias: null, medios: null, q: null })
+  }
 
   function aplicarPersonalizado(e: React.FormEvent) {
     e.preventDefault()
@@ -320,11 +433,14 @@ export default function CajaClient({
   async function handleEliminar(id: string) {
     if (!confirm('¿Eliminár este movimiento?')) return
     const supabase = createClient()
-    await supabase.from('caja').delete().eq('id', id)
+    const { error } = await supabase.from('caja').delete().eq('id', id)
+    if (error) { toast(error.message, 'error'); return }
+    toast('✓ Movimiento eliminado')
     router.refresh()
   }
 
-  // KPIs del período seleccionado
+  // KPIs del período seleccionado (siempre sobre el período completo, sin
+  // los filtros avanzados de la tabla — esos solo afectan el listado).
   const totalIngresos = movimientos.filter((m) => m.tipo === 'INGRESO').reduce((s, m) => s + m.monto, 0)
   const ingresosPuesto = movimientos.filter((m) => m.tipo === 'INGRESO' && m.origen === 'puesto').reduce((s, m) => s + m.monto, 0)
   const totalEgresos  = movimientos.filter((m) => m.tipo === 'EGRESO').reduce((s, m) => s + m.monto, 0)
@@ -354,11 +470,28 @@ export default function CajaClient({
     })
   }, [resumenMensual, periodos])
 
-  const movimientosFiltrados = movimientos.filter((m) => {
-    if (filtroTipo !== 'todos' && m.tipo !== filtroTipo) return false
-    if (filtroOrigen !== 'todos' && m.origen !== filtroOrigen) return false
-    return true
-  })
+  // Listado filtrado: tipo/categoría/medio/búsqueda ya vienen aplicados
+  // desde el servidor (URL); acá solo queda el filtro de origen, que es
+  // local a esta pantalla.
+  const filasTabla = movimientosTabla.filter((m) => filtroOrigen === 'todos' || m.origen === filtroOrigen)
+
+  const totalIngresosFiltrado = filasTabla.filter((m) => m.tipo === 'INGRESO').reduce((s, m) => s + m.monto, 0)
+  const totalEgresosFiltrado = filasTabla.filter((m) => m.tipo === 'EGRESO').reduce((s, m) => s + m.monto, 0)
+  const saldoFiltrado = totalIngresosFiltrado - totalEgresosFiltrado
+
+  function handleExportar() {
+    exportarCajaCSV(filasTabla, `caja_${periodoInicio}_a_${periodoFin}.csv`)
+  }
+
+  // El saldo acumulado solo tiene sentido mostrarlo desde el último cierre
+  // semanal en adelante: antes de reconciliar, ese acumulado podía arrastrar
+  // años de cargas manuales sin verificar (resets de saldo, etc.) y mostrar
+  // un número gigante ahí es más confuso que útil. Una vez que se hizo un
+  // cierre, todo lo anterior a ese momento se oculta (el "—" no significa
+  // que no había plata, significa que ese número no está reconciliado).
+  function saldoReconciliado(m: CajaConSaldoAcumulado) {
+    return !ultimoCierreFechaCierre || new Date(m.created_at) >= new Date(ultimoCierreFechaCierre)
+  }
 
   return (
     <div className="space-y-6">
@@ -369,6 +502,10 @@ export default function CajaClient({
           <p className="hidden lg:block text-sm text-slate-500 mt-0.5">Período {periodoLabel}</p>
         </div>
         <div className="hidden lg:flex items-center gap-2">
+          <Link href="/caja/cierre-semanal" className="btn-secondary flex items-center gap-2">
+            <ClipboardCheck size={18} />
+            Cierre semanal
+          </Link>
           <select
             value={
               periodoGuardado && esPersonalizado && periodoInicio === periodoGuardado.inicio && periodoFin === periodoGuardado.fin
@@ -415,6 +552,7 @@ export default function CajaClient({
       {/* ── Vista mobile/tablet (<1024px) ── */}
       <CajaMobileView
         movimientos={movimientos}
+        movimientosTabla={movimientosTabla}
         periodoLabel={periodoLabel}
         periodoInicio={periodoInicio}
         periodoFin={periodoFin}
@@ -425,6 +563,9 @@ export default function CajaClient({
         saldoEfectivo={saldoEfectivo}
         saldoTransf={saldoTransf}
         cantFuturas={cantFuturas}
+        rangoDesdeUltimoCierre={rangoDesdeUltimoCierre}
+        ultimoCierreFechaCierre={ultimoCierreFechaCierre}
+        filtros={filtros}
       />
 
       {/* ── Vista desktop (≥1024px): igual que antes ── */}
@@ -444,6 +585,24 @@ export default function CajaClient({
           <button type="submit" className="btn-primary">Aplicar</button>
         </form>
       )}
+
+      {/* Botones rápidos de rango de fecha */}
+      <div className="flex items-center gap-2 flex-wrap">
+        <button onClick={() => irARangoRapido(null, null)} className="text-xs font-medium px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200">
+          Período actual
+        </button>
+        <button onClick={() => irARangoRapido(hoyISO(), hoyISO())} className="text-xs font-medium px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200">
+          Hoy
+        </button>
+        <button onClick={() => irARangoRapido(sumarDias(hoyISO(), -6), hoyISO())} className="text-xs font-medium px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200">
+          Últimos 7 días
+        </button>
+        {rangoDesdeUltimoCierre && (
+          <button onClick={() => irARangoRapido(rangoDesdeUltimoCierre.inicio, rangoDesdeUltimoCierre.fin)} className="text-xs font-medium px-3 py-1.5 rounded-full bg-blue-50 text-blue-700 hover:bg-blue-100">
+            Desde el último cierre
+          </button>
+        )}
+      </div>
 
       {/* Alerta movimientos futuros */}
       {cantFuturas > 0 && (
@@ -596,18 +755,54 @@ export default function CajaClient({
 
       {/* Tabla de movimientos */}
       <div className="card overflow-hidden">
-        <div className="p-5 border-b border-slate-100">
-          <div className="flex items-center gap-3">
-            <h3 className="font-semibold text-slate-800 mr-auto">Movimientos del período</h3>
+        <div className="p-5 border-b border-slate-100 space-y-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <h3 className="font-semibold text-slate-800 mr-auto flex items-center gap-2">
+              <SlidersHorizontal size={16} className="text-slate-400" />
+              Movimientos del período
+              {cantidadFiltrosActivos > 0 && (
+                <span className="text-xs font-medium bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
+                  {cantidadFiltrosActivos} filtro{cantidadFiltrosActivos > 1 ? 's' : ''}
+                </span>
+              )}
+            </h3>
+            <div className="relative">
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={qLocal}
+                onChange={(e) => setQLocal(e.target.value)}
+                placeholder="Buscar categoría o descripción..."
+                className="input pl-8 w-56 text-sm"
+              />
+            </div>
             <select
-              value={filtroTipo}
-              onChange={(e) => setFiltroTipo(e.target.value)}
+              value={filtros.tipo}
+              onChange={(e) => aplicarFiltrosURL({ tipo: e.target.value === 'todos' ? null : e.target.value })}
               className="input w-auto text-sm"
             >
               <option value="todos">Todos</option>
               <option value="INGRESO">Solo ingresos</option>
               <option value="EGRESO">Solo egresos</option>
             </select>
+            <CategoriaMultiSelect
+              seleccionadas={filtros.categorias}
+              onToggle={toggleCategoria}
+              onLimpiar={() => aplicarFiltrosURL({ categorias: null })}
+            />
+            <div className="flex gap-1">
+              {(['EFECTIVO', 'TRANSFERENCIA'] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => toggleMedio(m)}
+                  className={`text-sm font-medium px-3 py-1.5 rounded-lg transition-colors ${
+                    filtros.medios.includes(m) ? 'bg-slate-700 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {m === 'TRANSFERENCIA' ? 'Transf.' : 'Efectivo'}
+                </button>
+              ))}
+            </div>
             <select
               value={filtroOrigen}
               onChange={(e) => setFiltroOrigen(e.target.value)}
@@ -617,7 +812,28 @@ export default function CajaClient({
               <option value="granja">Granja</option>
               <option value="puesto">Puesto</option>
             </select>
+            {cantidadFiltrosActivos > 0 && (
+              <button onClick={limpiarFiltros} className="text-xs text-slate-400 hover:text-red-600">
+                Limpiar filtros
+              </button>
+            )}
+            <button onClick={handleExportar} className="btn-secondary flex items-center gap-1.5 text-sm">
+              <Download size={15} />
+              Exportar
+            </button>
           </div>
+
+          {cantidadFiltrosActivos > 0 && (
+            <div className="flex items-center gap-4 text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2">
+              <span>Resultado filtrado:</span>
+              <span className="text-green-700 font-semibold">+ {formatearPeso(totalIngresosFiltrado)}</span>
+              <span className="text-red-700 font-semibold">- {formatearPeso(totalEgresosFiltrado)}</span>
+              <span className={`font-semibold ${saldoFiltrado >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                = {formatearPeso(saldoFiltrado)}
+              </span>
+              <span className="text-slate-400">({filasTabla.length} movimiento{filasTabla.length !== 1 ? 's' : ''})</span>
+            </div>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full">
@@ -630,16 +846,18 @@ export default function CajaClient({
                 <th className="table-th">Categoría</th>
                 <th className="table-th">Descripción</th>
                 <th className="table-th text-right">Monto</th>
+                <th className="table-th text-right">Saldo Efvo.</th>
+                <th className="table-th text-right">Saldo Banco</th>
                 <th className="table-th"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
-              {movimientosFiltrados.length === 0 ? (
+              {filasTabla.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="table-td text-center text-slate-400 py-8">Sin movimientos</td>
+                  <td colSpan={10} className="table-td text-center text-slate-400 py-8">Sin movimientos</td>
                 </tr>
               ) : (
-                movimientosFiltrados.map((m) => (
+                filasTabla.map((m) => (
                   <tr key={m.id} className="hover:bg-slate-50">
                     <td className="table-td">{formatearFecha(m.fecha)}</td>
                     <td className="table-td">
@@ -662,19 +880,27 @@ export default function CajaClient({
                     <td className={`table-td text-right font-semibold ${m.tipo === 'INGRESO' ? 'text-green-700' : 'text-red-700'}`}>
                       {m.tipo === 'INGRESO' ? '+' : '-'} {formatearPeso(m.monto)}
                     </td>
+                    <td className={`table-td text-right ${m.medio_pago === 'EFECTIVO' ? 'font-bold text-slate-800' : 'text-slate-400'}`}>
+                      {saldoReconciliado(m) ? formatearPeso(m.saldo_acum_efectivo) : <span className="text-slate-300">—</span>}
+                    </td>
+                    <td className={`table-td text-right ${m.medio_pago === 'TRANSFERENCIA' ? 'font-bold text-slate-800' : 'text-slate-400'}`}>
+                      {saldoReconciliado(m) ? formatearPeso(m.saldo_acum_banco) : <span className="text-slate-300">—</span>}
+                    </td>
                     <td className="table-td">
                       <div className="flex items-center gap-1 justify-end">
                         <button
                           onClick={() => setMovimientoEditando(m)}
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
-                          title="Editar"
+                          disabled={!!m.cierre_semanal_id}
+                          title={m.cierre_semanal_id ? 'Pertenece a un cierre semanal cerrado' : 'Editar'}
+                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed"
                         >
                           <Pencil size={14} />
                         </button>
                         <button
                           onClick={() => handleEliminar(m.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                          title="Eliminar"
+                          disabled={!!m.cierre_semanal_id}
+                          title={m.cierre_semanal_id ? 'Pertenece a un cierre semanal cerrado' : 'Eliminar'}
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed"
                         >
                           <Trash2 size={14} />
                         </button>
