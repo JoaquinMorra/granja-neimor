@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import MercadoClient from './MercadoClient'
 import { getPeriodoActual, getUltimosPeriodos, hoyISO } from '@/lib/utils'
+import { obtenerAnclaUltimoCierre } from '@/lib/periodo-contable'
 
 export default async function MercadoPage({
   searchParams,
@@ -9,8 +10,9 @@ export default async function MercadoPage({
 }) {
   const supabase = await createClient()
   const { periodo: periodoParam } = await searchParams
-  const periodos = getUltimosPeriodos(6)
-  const periodoActual = getPeriodoActual()
+  const anclaUltimoCierre = await obtenerAnclaUltimoCierre(supabase)
+  const periodos = getUltimosPeriodos(6, anclaUltimoCierre)
+  const periodoActual = getPeriodoActual(anclaUltimoCierre)
 
   const periodoEncontrado = periodoParam
     ? periodos.find((p) => p.inicio === periodoParam)

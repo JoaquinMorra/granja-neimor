@@ -2,16 +2,18 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { formatearPeso, formatearFecha, nombreMes } from '@/lib/utils'
 import type { CierreMensual } from '@/types'
 import { regenerarPdfCierre } from '@/lib/cierres/regenerar-pdf'
+import { anularCierreMensual } from '@/lib/cierres/anular-cierre'
 import type {
   VentaCerradaRow as VentaRow,
   EgresoCajaCerradoRow as EgresoRow,
   CompraProveedorCerradaRow as CompraRow,
   ProduccionCerradaRow as ProduccionRow,
 } from '@/lib/cierres/obtener-detalle-cierre'
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronUp, Download, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronUp, Download, RefreshCw, Undo2, XCircle } from 'lucide-react'
 
 type Rel = { nombre: string } | { nombre: string }[] | null
 
@@ -35,6 +37,7 @@ type Props = {
   comprasProveedor: CompraRow[]
   produccion: ProduccionRow[]
   cierreAnterior: CierreAnterior | null
+  esElMasReciente: boolean
 }
 
 type Seccion = 'ventas' | 'gastos' | 'produccion' | 'costos'
@@ -59,7 +62,8 @@ function galponDeLote(l: ProduccionRow['lote']): string {
   return nombreRel(lote?.galpon ?? null)
 }
 
-export default function DetalleCierreClient({ cierre, ventas, egresosCaja, comprasProveedor, produccion, cierreAnterior }: Props) {
+export default function DetalleCierreClient({ cierre, ventas, egresosCaja, comprasProveedor, produccion, cierreAnterior, esElMasReciente }: Props) {
+  const router = useRouter()
   const [seccionAbierta, setSeccionAbierta] = useState<Seccion | null>(null)
   function toggleSeccion(s: Seccion) {
     setSeccionAbierta((prev) => (prev === s ? null : s))
@@ -68,6 +72,11 @@ export default function DetalleCierreClient({ cierre, ventas, egresosCaja, compr
   const [regenerando, setRegenerando] = useState(false)
   const [errorPdf, setErrorPdf] = useState<string | null>(null)
   const [pdfListo, setPdfListo] = useState(!!cierre.pdf_path)
+
+  const [anulando, setAnulando] = useState(false)
+  const [motivoAnulacion, setMotivoAnulacion] = useState('')
+  const [mostrarAnular, setMostrarAnular] = useState(false)
+  const [errorAnular, setErrorAnular] = useState<string | null>(null)
 
   async function handleRegenerar() {
     setRegenerando(true)
@@ -79,6 +88,15 @@ export default function DetalleCierreClient({ cierre, ventas, egresosCaja, compr
       setPdfListo(true)
     }
     setRegenerando(false)
+  }
+
+  async function handleAnular() {
+    setAnulando(true)
+    setErrorAnular(null)
+    const resultado = await anularCierreMensual(cierre.id, motivoAnulacion)
+    setAnulando(false)
+    if ('error' in resultado) { setErrorAnular(resultado.error); return }
+    router.refresh()
   }
 
   const d = cierre.detalle ?? {}
@@ -111,6 +129,52 @@ export default function DetalleCierreClient({ cierre, ventas, egresosCaja, compr
           {errorPdf && <p className="text-xs text-red-700">{errorPdf}</p>}
         </div>
       </div>
+
+      {cierre.anulado_en && (
+        <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-start gap-3">
+          <XCircle className="text-red-500 shrink-0 mt-0.5" size={18} />
+          <p className="text-sm text-red-700">
+            Este cierre está <strong>anulado</strong> (desde el {formatearFecha(cierre.anulado_en.slice(0, 10))}).
+            Los registros de este período volvieron a quedar editables.
+            {cierre.motivo_anulacion && <> Motivo: {cierre.motivo_anulacion}</>}
+          </p>
+        </div>
+      )}
+
+      {esElMasReciente && (
+        <div className="card p-4">
+          {!mostrarAnular ? (
+            <button onClick={() => setMostrarAnular(true)} className="text-sm text-slate-400 hover:text-red-600 flex items-center gap-1.5">
+              <Undo2 size={14} /> Anular este cierre
+            </button>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-sm text-slate-600">
+                Esto desbloquea todos los registros de {nombreMes(cierre.mes)} {cierre.anio} (vuelven a poder editarse/borrarse)
+                y marca el cierre como anulado. No se puede deshacer esta anulación.
+              </p>
+              <input
+                type="text"
+                value={motivoAnulacion}
+                onChange={(e) => setMotivoAnulacion(e.target.value)}
+                placeholder="Motivo de la anulación (opcional)"
+                className="input"
+              />
+              {errorAnular && <p className="text-sm text-red-700 flex items-center gap-1.5"><AlertTriangle size={14} /> {errorAnular}</p>}
+              <div className="flex gap-3">
+                <button onClick={() => setMostrarAnular(false)} disabled={anulando} className="btn-secondary">Cancelar</button>
+                <button
+                  onClick={handleAnular}
+                  disabled={anulando}
+                  className="flex items-center justify-center gap-2 bg-red-50 text-red-700 font-medium rounded-lg px-4 disabled:opacity-60"
+                >
+                  <Undo2 size={16} /> {anulando ? 'Anulando...' : 'Anular cierre'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Cards resumen */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

@@ -4,7 +4,7 @@ import { useState, useMemo, useEffect, useRef } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import type { Caja, CajaConSaldoAcumulado } from '@/types'
+import type { Caja, CajaConSaldoAcumulado, SaldosCaja } from '@/types'
 import {
   formatearFecha, formatearPeso, CATEGORIAS_INGRESO, CATEGORIAS_EGRESO,
   TODAS_CATEGORIAS_CAJA, hoyISO, sumarDias,
@@ -43,6 +43,7 @@ type Props = {
   esPersonalizado: boolean
   rangoDesdeUltimoCierre: { inicio: string; fin: string } | null
   ultimoCierreFechaCierre: string | null
+  saldosCaja: SaldosCaja
   filtros: Filtros
 }
 
@@ -337,7 +338,7 @@ function CategoriaMultiSelect({ seleccionadas, onToggle, onLimpiar }: {
 
 export default function CajaClient({
   movimientos, movimientosTabla, resumenMensual, periodoLabel, periodoInicio, periodoFin,
-  periodos, cantFuturas, esPersonalizado, rangoDesdeUltimoCierre, ultimoCierreFechaCierre, filtros,
+  periodos, cantFuturas, esPersonalizado, rangoDesdeUltimoCierre, ultimoCierreFechaCierre, saldosCaja, filtros,
 }: Props) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -448,11 +449,17 @@ export default function CajaClient({
 
   const ingresosEfectivo = movimientos.filter((m) => m.tipo === 'INGRESO' && m.medio_pago === 'EFECTIVO').reduce((s, m) => s + m.monto, 0)
   const egresosEfectivo  = movimientos.filter((m) => m.tipo === 'EGRESO'  && m.medio_pago === 'EFECTIVO').reduce((s, m) => s + m.monto, 0)
-  const saldoEfectivo = ingresosEfectivo - egresosEfectivo
 
   const ingresosTransf = movimientos.filter((m) => m.tipo === 'INGRESO' && m.medio_pago === 'TRANSFERENCIA').reduce((s, m) => s + m.monto, 0)
   const egresosTransf  = movimientos.filter((m) => m.tipo === 'EGRESO'  && m.medio_pago === 'TRANSFERENCIA').reduce((s, m) => s + m.monto, 0)
-  const saldoTransf = ingresosTransf - egresosTransf
+
+  // Ojo: estos dos NO son "ingresos del período - egresos del período" (eso
+  // daría un número distinto y chico recién empezado el período, que es
+  // justo lo que generaba la confusión) — son el saldo real total a hoy,
+  // la misma fuente que usa el Dashboard y la columna "Saldo Efvo./Banco"
+  // de la tabla de abajo.
+  const saldoEfectivo = saldosCaja.saldo_efectivo
+  const saldoTransf = saldosCaja.saldo_banco
 
   const egresosPorCategoria = useMemo(() => {
     const mapa = new Map<string, number>()
@@ -650,25 +657,26 @@ export default function CajaClient({
           <div className="card p-4 border-l-4 border-l-slate-400">
             <div className="flex items-center gap-2 mb-1">
               <Wallet size={16} className="text-slate-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ingresos — Efectivo</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ingresos — Efectivo (período)</p>
             </div>
             <p className="text-xl font-bold text-green-700">{formatearPeso(ingresosEfectivo)}</p>
           </div>
           <div className="card p-4 border-l-4 border-l-slate-400">
             <div className="flex items-center gap-2 mb-1">
               <Wallet size={16} className="text-slate-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Egresos — Efectivo</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Egresos — Efectivo (período)</p>
             </div>
             <p className="text-xl font-bold text-red-700">{formatearPeso(egresosEfectivo)}</p>
           </div>
           <div className="card p-4 border-l-4 border-l-slate-400">
             <div className="flex items-center gap-2 mb-1">
               <Wallet size={16} className="text-slate-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Saldo — Efectivo</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Saldo real — Efectivo</p>
             </div>
             <p className={`text-xl font-bold ${saldoEfectivo >= 0 ? 'text-green-700' : 'text-red-700'}`}>
               {formatearPeso(saldoEfectivo)}
             </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">Plata real a hoy, no solo del período</p>
           </div>
         </div>
 
@@ -676,25 +684,26 @@ export default function CajaClient({
           <div className="card p-4 border-l-4 border-l-blue-400">
             <div className="flex items-center gap-2 mb-1">
               <ArrowLeftRight size={16} className="text-blue-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ingresos — Transf.</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ingresos — Transf. (período)</p>
             </div>
             <p className="text-xl font-bold text-green-700">{formatearPeso(ingresosTransf)}</p>
           </div>
           <div className="card p-4 border-l-4 border-l-blue-400">
             <div className="flex items-center gap-2 mb-1">
               <ArrowLeftRight size={16} className="text-blue-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Egresos — Transf.</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Egresos — Transf. (período)</p>
             </div>
             <p className="text-xl font-bold text-red-700">{formatearPeso(egresosTransf)}</p>
           </div>
           <div className="card p-4 border-l-4 border-l-blue-400">
             <div className="flex items-center gap-2 mb-1">
               <ArrowLeftRight size={16} className="text-blue-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Saldo — Transf.</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Saldo real — Transf.</p>
             </div>
             <p className={`text-xl font-bold ${saldoTransf >= 0 ? 'text-green-700' : 'text-red-700'}`}>
               {formatearPeso(saldoTransf)}
             </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">Plata real a hoy, no solo del período</p>
           </div>
         </div>
       </div>

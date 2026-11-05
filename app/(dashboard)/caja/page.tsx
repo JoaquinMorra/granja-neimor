@@ -1,7 +1,8 @@
 import { createClient } from '@/lib/supabase/server'
 import CajaClient from './CajaClient'
 import { getPeriodoActual, getUltimosPeriodos, hoyISO, sumarDias } from '@/lib/utils'
-import type { CajaConSaldoAcumulado, CierreSemanal } from '@/types'
+import { obtenerAnclaUltimoCierre } from '@/lib/periodo-contable'
+import type { CajaConSaldoAcumulado, CierreSemanal, SaldosCaja } from '@/types'
 
 export default async function CajaPage({
   searchParams,
@@ -26,8 +27,9 @@ export default async function CajaPage({
     medios: mediosParam,
     q: qParam,
   } = await searchParams
-  const periodos = getUltimosPeriodos(6)
-  const periodoActual = getPeriodoActual()
+  const anclaUltimoCierre = await obtenerAnclaUltimoCierre(supabase)
+  const periodos = getUltimosPeriodos(6, anclaUltimoCierre)
+  const periodoActual = getPeriodoActual(anclaUltimoCierre)
 
   const periodoEncontrado = periodoParam
     ? periodos.find((p) => p.inicio === periodoParam)
@@ -72,6 +74,7 @@ export default async function CajaPage({
     { data: resumenMensual },
     { data: futuras },
     { data: ultimoCierreRaw },
+    { data: saldosCajaRaw },
   ] = await Promise.all([
     // Para los KPIs/gráficos del período se excluyen los movimientos de
     // "Ajuste de cierre" (los genera crear_cierre_semanal cuando hay
@@ -107,9 +110,14 @@ export default async function CajaPage({
       .order('fecha_hasta', { ascending: false })
       .limit(1)
       .maybeSingle(),
+    // Saldo real total (toda la historia, no el período elegido) — distinto
+    // de "Saldo del período" de arriba a propósito: uno es el flujo de este
+    // mes, el otro es cuánta plata hay realmente ahora.
+    supabase.from('vista_saldos_caja').select('*').maybeSingle(),
   ])
 
   const ultimoCierre = (ultimoCierreRaw as CierreSemanal | null) ?? null
+  const saldosCaja = (saldosCajaRaw as SaldosCaja | null) ?? { saldo_efectivo: 0, saldo_banco: 0, saldo_total: 0 }
 
   // Botón rápido "Desde el último cierre": si nunca se hizo un cierre, no
   // tiene sentido mostrarlo (no hay desde cuándo contar).
@@ -130,6 +138,7 @@ export default async function CajaPage({
       esPersonalizado={esPersonalizado}
       rangoDesdeUltimoCierre={rangoDesdeUltimoCierre}
       ultimoCierreFechaCierre={ultimoCierre?.fecha_cierre ?? null}
+      saldosCaja={saldosCaja}
       filtros={{
         tipo: tipoParam ?? 'todos',
         categorias: categoriasFiltro,

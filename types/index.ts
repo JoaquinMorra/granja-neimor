@@ -383,6 +383,9 @@ export type CierreMensual = {
   notas_produccion: string | null
   pdf_path: string | null
   pdf_generado_en: string | null
+  anulado_en: string | null
+  anulado_por: string | null
+  motivo_anulacion: string | null
 }
 
 export type PosturaRango = { min: number; max: number }

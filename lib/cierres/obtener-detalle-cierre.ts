@@ -108,6 +108,7 @@ export async function obtenerCierreAnterior(
     .from('cierres_mensuales')
     .select('anio, mes, total_ventas, total_egresos_caja, total_huevos, ganancia_neta')
     .lt('fecha_fin', fechaInicio)
+    .is('anulado_en', null)
     .order('fecha_fin', { ascending: false })
     .limit(1)
     .maybeSingle()

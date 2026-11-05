@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import CostosClient from './CostosClient'
 import { getPeriodoInfo, getPeriodoAnterior, hoyISO } from '@/lib/utils'
+import { obtenerAnclaUltimoCierre } from '@/lib/periodo-contable'
 import { calcularGallinasPorTipo, calcularCostoProyectado, calcularCostoReal } from '@/lib/costos/calcular'
 import type { HistoricoCostoPeriodo } from '@/types'
 
@@ -25,8 +26,9 @@ export default async function CostosPage() {
   const { data: configRaw } = await supabase.from('config_costos').select('*').limit(1).single()
   const config = { ...CONFIG_DEFAULT, ...(configRaw ?? {}) }
 
-  const periodoInfo = getPeriodoInfo()
-  const periodoAnterior = getPeriodoAnterior()
+  const anclaUltimoCierre = await obtenerAnclaUltimoCierre(supabase)
+  const periodoInfo = getPeriodoInfo(anclaUltimoCierre)
+  const periodoAnterior = getPeriodoAnterior(anclaUltimoCierre)
   const hoy = hoyISO()
 
   // Queries paralelas

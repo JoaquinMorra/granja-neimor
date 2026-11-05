@@ -34,6 +34,7 @@ import {
   getPeriodoActual,
   diasEntre,
 } from '@/lib/utils'
+import { obtenerAnclaUltimoCierre } from '@/lib/periodo-contable'
 import type { SaldosCaja, CierreSemanal } from '@/types'
 import { format, subDays, startOfMonth, endOfMonth } from 'date-fns'
 
@@ -47,9 +48,11 @@ async function getDashboardData() {
   // Semana actual (últimos 7 días)
   const semanaInicio = format(subDays(hoy, 6), 'yyyy-MM-dd')
 
-  // Últimos 6 períodos contables (6 al 5) para el gráfico de ventas
-  const periodosVentas = getUltimosPeriodos(6)
-  const periodoActual = getPeriodoActual()
+  // Últimos 6 períodos contables (6 al 5, o encadenados desde el último
+  // Cierre de Mes real) para el gráfico de ventas
+  const anclaUltimoCierre = await obtenerAnclaUltimoCierre(supabase)
+  const periodosVentas = getUltimosPeriodos(6, anclaUltimoCierre)
+  const periodoActual = getPeriodoActual(anclaUltimoCierre)
 
   const [
     { data: galpones },

@@ -177,19 +177,56 @@ function toISO(date: Date): string {
 // Sacar/agregar entradas a mano cuando haga falta otra excepción.
 const EXCEPCIONES_PERIODO: { inicio: string; fin: string }[] = [
   { inicio: '2026-09-06', fin: '2026-10-02' }, // septiembre 2026: cerró el 2/10 en vez del 5/10
-  { inicio: '2026-10-03', fin: '2026-11-01' }, // octubre 2026: arranca el 3/10 para no dejar esos días sin período
+  { inicio: '2026-10-03', fin: '2026-11-04' }, // octubre 2026: cerró el 4/11 en vez del 1/11 (noviembre arranca el 5/11)
 ]
+
+// Ancla "real" opcional: la fecha_fin del último Cierre de Mes efectivamente
+// confirmado (tabla cierres_mensuales), conseguida vía obtenerAnclaUltimoCierre
+// en lib/periodo-contable.ts. Tiene PRIORIDAD sobre la lista de excepciones
+// de arriba para decidir desde dónde encadenar: apenas se cierra un período
+// con el botón de /cierres, toda la app pasa a confiar en esa fecha real en
+// vez de en esta lista a mano. La lista de excepciones sigue haciendo falta
+// para resolver fechas viejas, de antes de que existiera un cierre real
+// guardado en la tabla.
+function periodoEncadenado(fechaISO: string, anclaReal?: string | null): { inicio: string; fin: string } | null {
+  const candidatos = EXCEPCIONES_PERIODO.filter((e) => e.fin < fechaISO).map((e) => e.fin)
+  if (anclaReal && anclaReal < fechaISO) candidatos.push(anclaReal)
+  if (candidatos.length === 0) return null
+  const ultimaFin = candidatos.reduce((a, b) => (a > b ? a : b))
+
+  let inicioDate = new Date(ultimaFin + 'T12:00:00')
+  inicioDate.setDate(inicioDate.getDate() + 1)
+
+  // Avanza de a un período (duración: mismo día del mes siguiente, menos
+  // un día — igual criterio que un período normal "6 al 5") hasta
+  // encontrar el que contiene fechaISO. Tope de 240 vueltas (20 años) para
+  // nunca quedar en un loop infinito ante una fecha inválida.
+  for (let i = 0; i < 240; i++) {
+    const finDate = new Date(inicioDate.getFullYear(), inicioDate.getMonth() + 1, inicioDate.getDate() - 1)
+    const inicio = toISO(inicioDate)
+    const fin = toISO(finDate)
+    if (fechaISO >= inicio && fechaISO <= fin) return { inicio, fin }
+    inicioDate = new Date(finDate)
+    inicioDate.setDate(inicioDate.getDate() + 1)
+  }
+  return null
+}
 
 // Dada una fecha y el período "normal" (regla 6 al 5) que le tocaría,
 // devuelve el período real: el de la excepción que la contenga, si hay
-// alguna, o si no el normal tal cual.
+// alguna; si no, el encadenado desde la última excepción/cierre real si
+// corresponde; si no, el normal tal cual.
 function resolverPeriodoQueContiene(
   fechaISO: string,
   inicioNormalISO: string,
-  finNormalISO: string
+  finNormalISO: string,
+  anclaReal?: string | null
 ): { inicio: string; fin: string } {
   const excepcion = EXCEPCIONES_PERIODO.find((e) => fechaISO >= e.inicio && fechaISO <= e.fin)
-  return excepcion ?? { inicio: inicioNormalISO, fin: finNormalISO }
+  if (excepcion) return excepcion
+  const encadenado = periodoEncadenado(fechaISO, anclaReal)
+  if (encadenado) return encadenado
+  return { inicio: inicioNormalISO, fin: finNormalISO }
 }
 
 function labelPeriodo(inicioISO: string, finISO: string): string {
@@ -208,18 +245,23 @@ function periodoNormalQueContiene(fecha: Date): { inicio: Date; fin: Date } {
   return { inicio, fin }
 }
 
-export function getPeriodoActual(): { inicio: string; fin: string; label: string } {
+// `anclaUltimoCierre` (opcional, en todas las funciones de abajo): la
+// fecha_fin del último Cierre de Mes real confirmado (ver
+// lib/periodo-contable.ts::obtenerAnclaUltimoCierre). Quien llama a estas
+// funciones desde un Server Component la consigue con una query chica y se
+// la pasa; si no se pasa, se resuelve solo con EXCEPCIONES_PERIODO.
+export function getPeriodoActual(anclaUltimoCierre?: string | null): { inicio: string; fin: string; label: string } {
   const hoy = new Date()
   const { inicio: inicioNormal, fin: finNormal } = periodoNormalQueContiene(hoy)
-  const { inicio, fin } = resolverPeriodoQueContiene(toISO(hoy), toISO(inicioNormal), toISO(finNormal))
+  const { inicio, fin } = resolverPeriodoQueContiene(toISO(hoy), toISO(inicioNormal), toISO(finNormal), anclaUltimoCierre)
   return { inicio, fin, label: labelPeriodo(inicio, fin) }
 }
 
-export function getPeriodoInfo(): {
+export function getPeriodoInfo(anclaUltimoCierre?: string | null): {
   inicio: string; fin: string; label: string; diaActual: number; diasTotales: number
 } {
   const hoy = new Date()
-  const { inicio, fin } = getPeriodoActual()
+  const { inicio, fin } = getPeriodoActual(anclaUltimoCierre)
 
   const ms = 1000 * 60 * 60 * 24
   const hoyMid = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate()).getTime()
@@ -232,19 +274,30 @@ export function getPeriodoInfo(): {
   return { inicio, fin, label: labelPeriodo(inicio, fin), diaActual, diasTotales }
 }
 
-export function getPeriodoAnterior(): { inicio: string; fin: string; label: string } {
-  const actual = getPeriodoActual()
+// Período contable (6 al 5, con las mismas excepciones puntuales de arriba)
+// que contiene una fecha cualquiera — no solo "hoy" como getPeriodoActual.
+// Sirve para encadenar cierres: "el período que empieza el día siguiente
+// al último cierre" en vez de depender de la fecha de hoy.
+export function periodoQueContiene(fechaISO: string, anclaUltimoCierre?: string | null): { inicio: string; fin: string; label: string } {
+  const fecha = new Date(fechaISO + 'T12:00:00')
+  const { inicio: inicioNormal, fin: finNormal } = periodoNormalQueContiene(fecha)
+  const { inicio, fin } = resolverPeriodoQueContiene(fechaISO, toISO(inicioNormal), toISO(finNormal), anclaUltimoCierre)
+  return { inicio, fin, label: labelPeriodo(inicio, fin) }
+}
+
+export function getPeriodoAnterior(anclaUltimoCierre?: string | null): { inicio: string; fin: string; label: string } {
+  const actual = getPeriodoActual(anclaUltimoCierre)
   const diaAntes = new Date(actual.inicio + 'T12:00:00')
   diaAntes.setDate(diaAntes.getDate() - 1)
 
   const { inicio: inicioNormal, fin: finNormal } = periodoNormalQueContiene(diaAntes)
-  const { inicio, fin } = resolverPeriodoQueContiene(toISO(diaAntes), toISO(inicioNormal), toISO(finNormal))
+  const { inicio, fin } = resolverPeriodoQueContiene(toISO(diaAntes), toISO(inicioNormal), toISO(finNormal), anclaUltimoCierre)
   return { inicio, fin, label: labelPeriodo(inicio, fin) }
 }
 
-export function getUltimosPeriodos(n: number): { inicio: string; fin: string; label: string }[] {
+export function getUltimosPeriodos(n: number, anclaUltimoCierre?: string | null): { inicio: string; fin: string; label: string }[] {
   const periodos: { inicio: string; fin: string; label: string }[] = []
-  let actual: { inicio: string; fin: string } = getPeriodoActual()
+  let actual: { inicio: string; fin: string } = getPeriodoActual(anclaUltimoCierre)
 
   for (let i = 0; i < n; i++) {
     const inicioDate = new Date(actual.inicio + 'T12:00:00')
@@ -254,7 +307,7 @@ export function getUltimosPeriodos(n: number): { inicio: string; fin: string; la
     const diaAntes = new Date(actual.inicio + 'T12:00:00')
     diaAntes.setDate(diaAntes.getDate() - 1)
     const { inicio: inicioNormal, fin: finNormal } = periodoNormalQueContiene(diaAntes)
-    actual = resolverPeriodoQueContiene(toISO(diaAntes), toISO(inicioNormal), toISO(finNormal))
+    actual = resolverPeriodoQueContiene(toISO(diaAntes), toISO(inicioNormal), toISO(finNormal), anclaUltimoCierre)
   }
 
   return periodos

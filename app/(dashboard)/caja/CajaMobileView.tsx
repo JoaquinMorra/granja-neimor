@@ -233,19 +233,22 @@ export default function CajaMobileView({
           <span className="text-red-700 font-medium">- {formatearPeso(totalEgresos)}</span>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-slate-100">
-          <div className="flex items-center gap-2 justify-center">
-            <Banknote size={16} className="text-slate-400 shrink-0" />
-            <div className="text-left">
-              <p className="text-[11px] text-slate-400 uppercase tracking-wide">Efectivo</p>
-              <p className={`font-bold ${saldoEfectivo >= 0 ? 'text-green-700' : 'text-red-700'}`}>{formatearPeso(saldoEfectivo)}</p>
+        <div className="pt-4 mt-4 border-t border-slate-100">
+          <p className="text-[11px] text-slate-400 text-center mb-2">Saldo real a hoy (no solo del período)</p>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="flex items-center gap-2 justify-center">
+              <Banknote size={16} className="text-slate-400 shrink-0" />
+              <div className="text-left">
+                <p className="text-[11px] text-slate-400 uppercase tracking-wide">Efectivo</p>
+                <p className={`font-bold ${saldoEfectivo >= 0 ? 'text-green-700' : 'text-red-700'}`}>{formatearPeso(saldoEfectivo)}</p>
+              </div>
             </div>
-          </div>
-          <div className="flex items-center gap-2 justify-center">
-            <ArrowLeftRight size={16} className="text-slate-400 shrink-0" />
-            <div className="text-left">
-              <p className="text-[11px] text-slate-400 uppercase tracking-wide">Transferencia</p>
-              <p className={`font-bold ${saldoTransf >= 0 ? 'text-green-700' : 'text-red-700'}`}>{formatearPeso(saldoTransf)}</p>
+            <div className="flex items-center gap-2 justify-center">
+              <ArrowLeftRight size={16} className="text-slate-400 shrink-0" />
+              <div className="text-left">
+                <p className="text-[11px] text-slate-400 uppercase tracking-wide">Transferencia</p>
+                <p className={`font-bold ${saldoTransf >= 0 ? 'text-green-700' : 'text-red-700'}`}>{formatearPeso(saldoTransf)}</p>
+              </div>
             </div>
           </div>
         </div>
