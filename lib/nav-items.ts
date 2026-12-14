@@ -9,6 +9,7 @@ import {
   Store,
   Archive,
   Users,
+  CalendarCheck,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -18,6 +19,7 @@ export type NavItem = { href: string; label: string; icon: LucideIcon }
 // escritorio como el bottom sheet "Más" de la navegación mobile.
 export const NAV_ITEMS: NavItem[] = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/semanal', label: 'Control Semanal', icon: CalendarCheck },
   { href: '/produccion', label: 'Producción', icon: Egg },
   { href: '/ventas', label: 'Ventas', icon: ShoppingCart },
   { href: '/clientes', label: 'Clientes', icon: Users },
