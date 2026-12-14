@@ -88,6 +88,7 @@ export const CATEGORIAS_INGRESO = [
   'Venta granja',
   'Ventas mercado',
   'Ventas Puesto',
+  'Cobro fiado Mercado',
   'USD',
   'Venta gallinas',
   'Aporte de Socios',

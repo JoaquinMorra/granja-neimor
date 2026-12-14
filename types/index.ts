@@ -175,6 +175,23 @@ export type SaldosCaja = {
 }
 
 // ============================================================
+// Mercado: fiados
+// ============================================================
+export type TipoFiadoMercado = 'generacion' | 'cobro' | 'ajuste'
+
+export type MercadoFiado = {
+  id: string
+  fecha: string
+  tipo: TipoFiadoMercado
+  monto: number
+  cierre_venta_id: string | null
+  caja_id: string | null
+  notas: string | null
+  created_at: string
+  created_by: string | null
+}
+
+// ============================================================
 // Proveedores
 // ============================================================
 export type TipoProveedor = 'alimento' | 'maples' | 'sanidad' | 'servicios' | 'mantenimiento' | 'otros'

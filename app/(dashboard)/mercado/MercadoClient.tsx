@@ -2,10 +2,13 @@
 
 import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { formatearFecha, formatearPeso, hoyISO } from '@/lib/utils'
+import type { MercadoFiado } from '@/types'
 import {
   Plus, X, Truck, ShoppingBag, Package, AlertTriangle, Trash2, Edit, ChevronDown, ChevronUp,
+  CalendarCheck, HandCoins, History,
 } from 'lucide-react'
 
 // ── Tipos locales ──────────────────────────────────────────────────────────────
@@ -201,6 +204,13 @@ function CierreModal({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Fiado: si el cierre (nuevo, no edición) vende más de lo que cobra, se
+  // pide confirmar explícitamente si eso es fiado o fue merma/regalo antes
+  // de guardar — ver mercado-vista-semanal-y-fiados-spec.md.
+  const [confirmandoFiado, setConfirmandoFiado] = useState(false)
+  const [tipoDiferencia, setTipoDiferencia] = useState<'fiado' | 'merma'>('fiado')
+  const [notasFiado, setNotasFiado] = useState('')
+
   function addLinea() { setLineas(p => [...p, { producto_id: '', cantidad: '', precio_unitario: '' }]) }
   function removeLinea(i: number) { setLineas(p => p.filter((_, idx) => idx !== i)) }
   function setLinea(i: number, key: keyof LineaCierre, val: string) {
@@ -224,6 +234,10 @@ function CierreModal({
   const totalCobrado = parseFloat(totalEfectivo || '0') + parseFloat(totalTransferencia || '0')
   const diferencia = subtotal > 0 ? Math.abs(totalCobrado - subtotal) / subtotal : 0
   const muestraWarning = subtotal > 0 && diferencia > 0.05
+  // Diferencia con signo: positiva = vendió más de lo que cobró (candidato
+  // a fiado). Negativa = cobró de más (no genera fiado, se guarda tal cual).
+  const diferenciaMonto = Math.round((subtotal - totalCobrado) * 100) / 100
+  const esCandidataAFiado = !editando && diferenciaMonto > 0.01
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -233,6 +247,14 @@ function CierreModal({
     const efectivoNum = parseFloat(totalEfectivo || '0')
     const transferenciaNum = parseFloat(totalTransferencia || '0')
     if (efectivoNum + transferenciaNum <= 0) { setError('El total cobrado debe ser mayor a 0.'); return }
+
+    // Si hay diferencia a favor de "vendido" y todavía no se confirmó cómo
+    // tratarla, se frena acá y se muestra el paso de confirmación en vez
+    // de guardar directo.
+    if (esCandidataAFiado && !confirmandoFiado) {
+      setConfirmandoFiado(true)
+      return
+    }
 
     setLoading(true)
     setError(null)
@@ -299,6 +321,25 @@ function CierreModal({
       }
     }
 
+    // Fiado (solo en cierres nuevos — editar un cierre existente no ajusta
+    // el fiado que pudo haberse generado la primera vez, ver resumen).
+    if (esCandidataAFiado) {
+      const { data: { user } } = await supabase.auth.getUser()
+      const { error: fiadoErr } = await supabase.from('mercado_fiados').insert({
+        fecha,
+        tipo: tipoDiferencia === 'fiado' ? 'generacion' : 'ajuste',
+        monto: tipoDiferencia === 'fiado' ? diferenciaMonto : 0,
+        cierre_venta_id: cierreId,
+        notas: notasFiado || (tipoDiferencia === 'fiado' ? 'Fiado generado automáticamente' : 'Merma/regalo (no es fiado)'),
+        created_by: user?.id ?? null,
+      })
+      if (fiadoErr) {
+        setError(`El cierre se guardó, pero no se pudo registrar el fiado: ${fiadoErr.message}`)
+        setLoading(false)
+        return
+      }
+    }
+
     router.refresh()
     onClose()
   }
@@ -313,6 +354,53 @@ function CierreModal({
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>
         </div>
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {confirmandoFiado ? (
+            <div className="space-y-4">
+              <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
+                <p className="text-sm text-amber-800">
+                  Vendiste <span className="font-semibold">{formatearPeso(subtotal)}</span> pero cobraste{' '}
+                  <span className="font-semibold">{formatearPeso(totalCobrado)}</span>. La diferencia es{' '}
+                  <span className="font-bold">{formatearPeso(diferenciaMonto)}</span>. ¿Qué hacemos con eso?
+                </p>
+              </div>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setTipoDiferencia('fiado')}
+                  className={`w-full text-left px-4 py-3 rounded-lg border transition-colors ${tipoDiferencia === 'fiado' ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-slate-300'}`}
+                >
+                  <p className="font-medium text-slate-800 flex items-center gap-2"><HandCoins size={16} /> Es fiado</p>
+                  <p className="text-xs text-slate-500 mt-0.5">Suma {formatearPeso(diferenciaMonto)} al saldo fiado del Mercado</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTipoDiferencia('merma')}
+                  className={`w-full text-left px-4 py-3 rounded-lg border transition-colors ${tipoDiferencia === 'merma' ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-slate-300'}`}
+                >
+                  <p className="font-medium text-slate-800">Fue merma o regalo</p>
+                  <p className="text-xs text-slate-500 mt-0.5">No suma nada al fiado (se registra igual, para que quede el motivo)</p>
+                </button>
+              </div>
+              <div>
+                <label className="label">Notas (opcional)</label>
+                <input
+                  type="text"
+                  value={notasFiado}
+                  onChange={e => setNotasFiado(e.target.value)}
+                  className="input"
+                  placeholder={tipoDiferencia === 'fiado' ? 'Ej: se lo llevó fiado Fulano' : 'Ej: se rompieron 2 cajones'}
+                />
+              </div>
+              {error && <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-sm text-red-700">{error}</div>}
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setConfirmandoFiado(false)} className="btn-secondary flex-1">Volver</button>
+                <button type="submit" disabled={loading} className="btn-primary flex-1">
+                  {loading ? 'Guardando...' : 'Confirmar y guardar cierre'}
+                </button>
+              </div>
+            </div>
+          ) : (
+          <>
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="label">Fecha</label>
@@ -415,6 +503,106 @@ function CierreModal({
               {loading ? 'Guardando...' : editando ? 'Guardar cambios' : 'Registrar cierre'}
             </button>
           </div>
+          </>
+          )}
+        </form>
+      </div>
+    </div>
+  )
+}
+
+// ── Modal: Cobrar fiado del Mercado ─────────────────────────────────────────────
+
+function CobrarFiadoModal({ saldoActual, onClose }: { saldoActual: number; onClose: () => void }) {
+  const router = useRouter()
+  const [monto, setMonto] = useState('')
+  const [metodo, setMetodo] = useState<'EFECTIVO' | 'TRANSFERENCIA'>('EFECTIVO')
+  const [fecha, setFecha] = useState(hoyISO())
+  const [notas, setNotas] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    const montoNum = parseFloat(monto || '0')
+    if (montoNum <= 0) { setError('El monto debe ser mayor a 0.'); return }
+
+    setLoading(true)
+    setError(null)
+    const supabase = createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+
+    // Primero el movimiento de Caja (así el fiado puede referenciarlo).
+    const { data: cajaRow, error: cajaErr } = await supabase.from('caja').insert({
+      fecha,
+      tipo: 'INGRESO',
+      categoria: 'Cobro fiado Mercado',
+      descripcion: notas || null,
+      monto: montoNum,
+      medio_pago: metodo,
+      origen: 'puesto',
+    }).select().single()
+    if (cajaErr || !cajaRow) { setError(cajaErr?.message ?? 'Error al registrar en Caja'); setLoading(false); return }
+
+    // NO se crea ninguna venta/cierre nuevo — es cobro de algo ya vendido.
+    const { error: fiadoErr } = await supabase.from('mercado_fiados').insert({
+      fecha,
+      tipo: 'cobro',
+      monto: -montoNum,
+      caja_id: cajaRow.id,
+      notas: notas || null,
+      created_by: user?.id ?? null,
+    })
+    if (fiadoErr) {
+      await supabase.from('caja').delete().eq('id', cajaRow.id)
+      setError(fiadoErr.message); setLoading(false); return
+    }
+
+    router.refresh()
+    onClose()
+  }
+
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal-content max-w-sm">
+        <div className="flex items-center justify-between p-6 border-b border-slate-100">
+          <h2 className="text-lg font-semibold text-slate-800">Cobrar fiado</h2>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <p className="text-sm text-slate-500">Saldo fiado actual: <span className="font-semibold text-slate-700">{formatearPeso(saldoActual)}</span></p>
+          <div>
+            <label className="label">Monto cobrado ($)</label>
+            <input type="number" min="0" step="1" value={monto} onChange={e => setMonto(e.target.value)} className="input" placeholder="0" autoFocus required />
+          </div>
+          <div>
+            <label className="label">Método de pago</label>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setMetodo('EFECTIVO')}
+                className={`flex-1 py-2 rounded-lg text-sm font-medium border transition-colors ${metodo === 'EFECTIVO' ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-slate-700 border-slate-300'}`}>
+                Efectivo
+              </button>
+              <button type="button" onClick={() => setMetodo('TRANSFERENCIA')}
+                className={`flex-1 py-2 rounded-lg text-sm font-medium border transition-colors ${metodo === 'TRANSFERENCIA' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-300'}`}>
+                Transferencia
+              </button>
+            </div>
+          </div>
+          <div>
+            <label className="label">Fecha</label>
+            <input type="date" value={fecha} onChange={e => setFecha(e.target.value)} className="input" required />
+          </div>
+          <div>
+            <label className="label">Notas (opcional)</label>
+            <input type="text" value={notas} onChange={e => setNotas(e.target.value)} className="input" placeholder="Ej: pagó Fulano" />
+          </div>
+          {error && <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-sm text-red-700">{error}</div>}
+          <div className="flex gap-3 pt-2">
+            <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancelar</button>
+            <button type="submit" disabled={loading} className="btn-primary flex-1">
+              {loading ? 'Guardando...' : 'Registrar cobro'}
+            </button>
+          </div>
         </form>
       </div>
     </div>
@@ -458,21 +646,37 @@ type Props = {
   transferencias: Transferencia[]
   cierres: Cierre[]
   hayClosureHoy: boolean
+  fiados: MercadoFiado[]
 }
 
 export default function MercadoClient({
   periodos, periodoInicio, periodoFin, periodoLabel,
-  productos, transferencias, cierres, hayClosureHoy,
+  productos, transferencias, cierres, hayClosureHoy, fiados,
 }: Props) {
   const router = useRouter()
   const [modalTrans, setModalTrans] = useState(false)
   const [modalCierre, setModalCierre] = useState(false)
+  const [modalCobrarFiado, setModalCobrarFiado] = useState(false)
   const [editandoTrans, setEditandoTrans] = useState<Transferencia | null>(null)
   const [editandoCierre, setEditandoCierre] = useState<Cierre | null>(null)
   const [elimTransferencia, setElimTransferencia] = useState<Transferencia | null>(null)
   const [elimCierre, setElimCierre] = useState<Cierre | null>(null)
   const [loadingElim, setLoadingElim] = useState(false)
   const [expandedStock, setExpandedStock] = useState(true)
+  const [expandedFiados, setExpandedFiados] = useState(false)
+
+  const saldoFiado = useMemo(() => fiados.reduce((s, f) => s + f.monto, 0), [fiados])
+
+  // Para el historial: viene ordenado por created_at ascendente (así el
+  // saldo acumulado se calcula bien), se muestra en orden inverso.
+  const fiadosConSaldo = useMemo(() => {
+    let acumulado = 0
+    const conSaldo = fiados.map((f) => {
+      acumulado += f.monto
+      return { ...f, saldoAcumulado: acumulado }
+    })
+    return conSaldo.reverse()
+  }, [fiados])
 
   // ── Stock all-time por producto ───────────────────────────────────────────
   const stockPorProducto = useMemo(() => {
@@ -569,6 +773,9 @@ export default function MercadoClient({
           <p className="text-sm text-slate-500 mt-0.5">Período {periodoLabel}</p>
         </div>
         <div className="flex items-center gap-2">
+          <Link href="/mercado/semanal" className="btn-secondary flex items-center gap-1.5 text-sm">
+            <CalendarCheck size={15} /> Control Semanal
+          </Link>
           <select
             value={periodoInicio}
             onChange={e => router.push(`/mercado?periodo=${e.target.value}`)}
@@ -578,6 +785,12 @@ export default function MercadoClient({
               <option key={p.inicio} value={p.inicio}>{p.label}</option>
             ))}
           </select>
+          <button
+            onClick={() => setModalCobrarFiado(true)}
+            className="btn-secondary flex items-center gap-1.5 text-sm"
+          >
+            <HandCoins size={15} /> Cobrar fiado
+          </button>
           <button
             onClick={() => { setEditandoTrans(null); setModalTrans(true) }}
             className="btn-secondary flex items-center gap-1.5 text-sm"
@@ -596,7 +809,7 @@ export default function MercadoClient({
       </div>
 
       {/* KPI cards */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="card p-5 text-center">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Stock actual</p>
           <p className="text-3xl font-bold text-slate-800">{totalCajonesStock.toFixed(1)}</p>
@@ -611,6 +824,11 @@ export default function MercadoClient({
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Transferencias del período</p>
           <p className="text-3xl font-bold text-blue-700">{cajonesTransfPeriodo.toFixed(1)}</p>
           <p className="text-xs text-slate-400 mt-1">cajones equiv. transferidos</p>
+        </div>
+        <div className="card p-5 text-center border-l-4 border-l-amber-400">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Saldo fiado Mercado</p>
+          <p className={`text-3xl font-bold ${saldoFiado > 0 ? 'text-amber-700' : 'text-slate-800'}`}>{formatearPeso(saldoFiado)}</p>
+          <p className="text-xs text-slate-400 mt-1">acumulado a hoy</p>
         </div>
       </div>
 
@@ -662,6 +880,59 @@ export default function MercadoClient({
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Historial de fiados */}
+      <div className="card overflow-hidden">
+        <button
+          className="w-full p-5 border-b border-slate-100 flex items-center justify-between hover:bg-slate-50 transition-colors"
+          onClick={() => setExpandedFiados(p => !p)}
+        >
+          <div className="flex items-center gap-2">
+            <History size={18} className="text-slate-400" />
+            <h3 className="font-semibold text-slate-800">Historial de fiados</h3>
+            <span className="text-xs text-slate-400">({fiados.length})</span>
+          </div>
+          {expandedFiados ? <ChevronUp size={16} className="text-slate-400" /> : <ChevronDown size={16} className="text-slate-400" />}
+        </button>
+        {expandedFiados && (
+          <div className="overflow-x-auto">
+            {fiadosConSaldo.length === 0 ? (
+              <p className="text-sm text-slate-400 text-center py-8">Todavía no hay movimientos de fiado</p>
+            ) : (
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-slate-100 bg-slate-50">
+                    <th className="table-th">Fecha</th>
+                    <th className="table-th">Tipo</th>
+                    <th className="table-th text-right">Monto</th>
+                    <th className="table-th">Notas</th>
+                    <th className="table-th text-right">Saldo acumulado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-50">
+                  {fiadosConSaldo.map((f) => (
+                    <tr key={f.id} className="hover:bg-slate-50">
+                      <td className="table-td">{formatearFecha(f.fecha)}</td>
+                      <td className="table-td">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
+                          f.tipo === 'generacion' ? 'bg-amber-100 text-amber-800' : f.tipo === 'cobro' ? 'bg-green-100 text-green-800' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {f.tipo === 'generacion' ? 'Fiado nuevo' : f.tipo === 'cobro' ? 'Cobro' : 'Ajuste'}
+                        </span>
+                      </td>
+                      <td className={`table-td text-right font-semibold ${f.monto > 0 ? 'text-amber-700' : f.monto < 0 ? 'text-green-700' : 'text-slate-400'}`}>
+                        {f.monto > 0 ? '+' : ''}{formatearPeso(f.monto)}
+                      </td>
+                      <td className="table-td text-slate-500">{f.notas ?? '—'}</td>
+                      <td className="table-td text-right font-medium">{formatearPeso(f.saldoAcumulado)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
       </div>
@@ -775,6 +1046,9 @@ export default function MercadoClient({
           editando={editandoCierre}
           onClose={() => { setModalCierre(false); setEditandoCierre(null) }}
         />
+      )}
+      {modalCobrarFiado && (
+        <CobrarFiadoModal saldoActual={saldoFiado} onClose={() => setModalCobrarFiado(false)} />
       )}
       {elimTransferencia && (
         <ConfirmarEliminarModal

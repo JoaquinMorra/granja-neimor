@@ -31,6 +31,7 @@ export default async function MercadoPage({
     { data: transRaw },
     { data: cierresRaw },
     { data: cierreHoy },
+    { data: fiadosRaw },
   ] = await Promise.all([
     supabase
       .from('productos')
@@ -53,6 +54,12 @@ export default async function MercadoPage({
       .eq('fecha', hoy)
       .is('deleted_at', null)
       .maybeSingle(),
+    // Saldo fiado + historial: tabla chica, se trae completa (ordenada por
+    // created_at para poder calcular el saldo acumulado fila por fila).
+    supabase
+      .from('mercado_fiados')
+      .select('*')
+      .order('created_at', { ascending: true }),
   ])
 
   return (
@@ -65,6 +72,7 @@ export default async function MercadoPage({
       transferencias={(transRaw ?? []) as any}
       cierres={(cierresRaw ?? []) as any}
       hayClosureHoy={!!cierreHoy}
+      fiados={(fiadosRaw ?? []) as any}
     />
   )
 }
